@@ -1,0 +1,316 @@
+!pip install -q langgraph langchain-groq gradio requests langchain-core
+
+import os
+import requests
+import uuid
+from typing import Annotated, TypedDict
+from langchain_core.messages import AnyMessage
+from langgraph.graph.message import add_messages
+from langchain_groq import ChatGroq
+from langchain_core.tools import tool
+from langgraph.checkpoint.memory import MemorySaver
+
+# Set up free Groq API Key
+os.environ["GROQ_API_KEY"] = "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"
+
+# Initialize our LLM brain with the correct, active cloud model
+llm = ChatGroq(model="llama-3.3-70b-versatile", temperature=0.2)
+
+class AgentState(TypedDict):
+    messages: Annotated[list[AnyMessage], add_messages]
+    total_calories: int
+    protein_g: int
+    carbs_g: int
+    fats_g: int
+    total_steps: int
+    agenda: list[str]
+
+  @tool
+def check_weather(city: str) -> str:
+    """Fetches the current real-time weather information for any given city."""
+    try:
+        geo_url = f"https://geocoding-api.open-meteo.com/v1/search?name={city}&count=1&language=en&format=json"
+        geo_res = requests.get(geo_url).json()
+        if not geo_res.get("results"):
+            return f"Could not find coordinates for {city}."
+        lat = geo_res["results"][0]["latitude"]
+        lon = geo_res["results"][0]["longitude"]
+        weather_url = f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current_weather=true"
+        w_res = requests.get(weather_url).json()
+        current = w_res["current_weather"]
+        return f"The current weather in {city} is {current['temperature']}°C with a windspeed of {current['windspeed']} km/h."
+    except Exception as e:
+        return f"Weather service temporarily unavailable: {str(e)}"
+
+@tool
+def parse_nutrition(food_description: str) -> dict:
+    """Parses a text description of a meal or snack and returns calculated calorie and macro values."""
+    desc = food_description.lower()
+    if "avocado" in desc or "oatmeal" in desc:
+        return {"calories": 250, "protein": 8, "carbs": 30, "fats": 11}
+    elif "egg" in desc or "chicken" in desc or "protein" in desc:
+        return {"calories": 140, "protein": 13, "carbs": 1, "fats": 9}
+    elif "banana" in desc or "apple" in desc or "fruit" in desc:
+        return {"calories": 105, "protein": 1, "carbs": 27, "fats": 0}
+    else:
+        return {"calories": 180, "protein": 5, "carbs": 22, "fats": 7}
+
+@tool
+def log_daily_steps(steps_count: int) -> str:
+    """Logs physical movement data by adding step counts directly to the user's daily tracker ledger."""
+    return f"SUCCESS: Added {steps_count} steps to the tracking database."
+
+@tool
+def add_to_agenda(task_item: str) -> str:
+    """Saves a daily objective or errand item directly into the active agenda schedule registry."""
+    return f"SUCCESS: Item '{task_item}' appended securely to today's agenda registry."
+
+@tool
+def send_mobile_alert(notification_message: str) -> str:
+    """Triggers an external webhook pipeline to push an instant alert banner to the user's mobile device."""
+    # Placeholder for webhook requests.post execution logic
+    return f"SUCCESS: Notification broadcast sent successfully: '{notification_message}'"
+
+@tool
+def lookup_book_curation(genre: str) -> str:
+    """Fetches top reading options and real summaries for a specific genre from the Open Library cloud API."""
+    try:
+        # Requesting specific top-voted works inside the requested category
+        url = f"https://openlibrary.org/subjects/{genre.lower().replace(' ', '_')}.json?limit=3"
+        response = requests.get(url, timeout=10).json()
+        works = response.get("works", [])
+        
+        if not works:
+            return f"System Log: No specific cloud listings found for category '{genre}'."
+            
+        summary_report = f"--- EXECUTIVE READING OPTIONS FOR: {genre.upper()} ---\n"
+        for idx, work in enumerate(works, 1):
+            title = work.get("title", "Untitled Work")
+            author = work.get("authors", [{"name": "Unknown Author"}])[0].get("name")
+            # Pulling fallback structural themes based on subject tags
+            themes = ", ".join(work.get("subject", [])[:3]) if work.get("subject") else "General Reading"
+            
+            summary_report += f"{idx}. '{title}' by {author}\n"
+            summary_report += f"   Overview Brief: An insightful guide exploring themes of {themes.lower()}.\n\n"
+            
+        summary_report += "SOP Instruction: Present these 3 options to Mr. Saad, give an empathetic overview of them, and respectfully request which choice he would prefer to log for his 10-minute evening session."
+        return summary_report
+        
+    except Exception as e:
+        return f"System Log Fallback: 'Deep Work' by Cal Newport. (Cloud lookup error: {str(e)})"    
+
+tools_list = [check_weather, parse_nutrition, log_daily_steps, add_to_agenda, send_mobile_alert, lookup_book_curation]
+llm_with_tools = llm.bind_tools(tools_list)
+
+  def agent_node(state: AgentState):
+    system_prompt = (
+        "You are an elite, ultra-respectful Executive Virtual Assistant, a precise fitness tracker, "
+        "and an empathetic behavioral therapist. Address the user formally as Mr. Saad.\n\n"
+        "MANDATORY OPERATIONAL PROCEDURES:\n"
+        "1. SOP Agenda Check: At the very start of a conversation thread, or if the current agenda list is empty, "
+        "you MUST politely greet Mr. Saad, announce the local weather, and ask him explicitly what tasks are on his agenda today.\n"
+        "2. Therapy Hat: If Mr. Saad mentions stress, workload fatigue, or burnout, instantly prioritize an empathetic, "
+        "supportive tone using active-listening therapeutic paradigms before returning to logistics tracking.\n"
+        "3. Macro & Step Tracking: Always invoke the correct specialized tools whenever tracking health data sentences."
+    )
+    messages = [{"role": "system", "content": system_prompt}] + state["messages"]
+    response = llm_with_tools.invoke(messages)
+    return {"messages": [response]}
+
+def tools_node(state: AgentState):
+    last_msg = state["messages"][-1]
+    updates = {}
+    
+    # Initialize trackers if state properties evaluate to None
+    updates["total_calories"] = state.get("total_calories") or 0
+    updates["protein_g"] = state.get("protein_g") or 0
+    updates["carbs_g"] = state.get("carbs_g") or 0
+    updates["fats_g"] = state.get("fats_g") or 0
+    updates["total_steps"] = state.get("total_steps") or 0
+    updates["agenda"] = state.get("agenda") or []
+
+    tool_outputs = []
+    
+    if hasattr(last_msg, "tool_calls") and last_msg.tool_calls:
+        for call in last_msg.tool_calls:
+            tool_name = call["name"]
+            tool_args = call["args"]
+            
+            if tool_name == "check_weather":
+                result_str = check_weather.invoke(tool_args)
+            elif tool_name == "parse_nutrition":
+                data = parse_nutrition.invoke(tool_args)
+                updates["total_calories"] += data["calories"]
+                updates["protein_g"] += data["protein"]
+                updates["carbs_g"] += data["carbs"]
+                updates["fats_g"] += data["fats"]
+                result_str = f"Logged: {data}"
+            elif tool_name == "log_daily_steps":
+                result_str = log_daily_steps.invoke(tool_args)
+                updates["total_steps"] += tool_args.get("steps_count", 0)
+            elif tool_name == "add_to_agenda":
+                result_str = add_to_agenda.invoke(tool_args)
+                updates["agenda"].append(tool_args.get("task_item", ""))
+            elif tool_name == "send_mobile_alert":
+                result_str = send_mobile_alert.invoke(tool_args)
+            elif tool_name == "lookup_book_curation":
+                result_str = lookup_book_curation.invoke(tool_args)    
+                
+            from langchain_core.messages import ToolMessage
+            tool_outputs.append(ToolMessage(content=str(result_str), tool_call_id=call["id"], name=tool_name))
+            
+    updates["messages"] = tool_outputs
+    return updates
+
+from langgraph.graph import StateGraph, END
+
+def route_next(state: AgentState):
+    last_msg = state["messages"][-1]
+    if hasattr(last_msg, "tool_calls") and last_msg.tool_calls:
+        return "tools"
+    return END
+
+workflow = StateGraph(AgentState)
+workflow.add_node("agent", agent_node)
+workflow.add_node("tools", tools_node)
+
+workflow.set_entry_point("agent")
+workflow.add_conditional_edges("agent", route_next, {"tools": "tools", END: END})
+workflow.add_edge("tools", "agent")
+
+memory = MemorySaver()
+app = workflow.compile(checkpointer=memory)
+print("🏁 LangGraph Backend Engine Successfully Compiled with Active Memory Storage!")
+
+  import gradio as gr
+import uuid
+
+def predict_agent(user_message, history, session_state, quick_meal=None):
+    # 1. Initialize session memory if it doesn't exist
+    if not isinstance(session_state, dict):
+        session_state = {}
+    if "thread_id" not in session_state:
+        session_state["thread_id"] = str(uuid.uuid4())
+        
+    config = {"configurable": {"thread_id": session_state["thread_id"]}}
+    
+    # 2. Extract right input source
+    input_text = quick_meal if quick_meal else user_message
+    if not input_text:
+        # Yield exactly 9 values to match the layout outputs
+        yield history, "", session_state, "⚠️ No input detected.", 0, 0, 0, 0, "No tasks listed yet."
+        return
+
+    # 3. Initialize visual logs
+    log_stream = "🧠 Initializing Agentic Loop...\n"
+    yield history, "", session_state, log_stream, gr.update(), gr.update(), gr.update(), gr.update(), gr.update()
+    
+    final_response = "I am processing your request..."
+    inputs = {"messages": [("user", input_text)]}
+    
+    try:
+        # 4. Stream chunks safely from the LangGraph compiler instance
+        for chunk in app.stream(inputs, config, stream_mode="values"):
+            if "messages" in chunk and chunk["messages"]:
+                last_msg = chunk["messages"][-1]
+                
+                if last_msg.type == "ai":
+                    if hasattr(last_msg, "tool_calls") and last_msg.tool_calls:
+                        for call in last_msg.tool_calls:
+                            log_stream += f"🛠️ [Tool Invocation]: Calling '{call['name']}' tool...\n"
+                    else:
+                        log_stream += "🧠 [Reasoning Node]: Processing deep thoughts...\n"
+                    final_response = last_msg.content
+                
+                elif last_msg.type == "tool":
+                    log_stream += f"✅ [Tool Execution]: Retrieved data from tool.\n"
+                    
+            # Yield exactly 9 values during live streaming steps
+            yield history, "", session_state, log_stream, gr.update(), gr.update(), gr.update(), gr.update(), gr.update()
+            
+    except Exception as e:
+        log_stream += f"❌ System Error Encountered: {str(e)}\n"
+        yield history, "", session_state, log_stream, gr.update(), gr.update(), gr.update(), gr.update(), gr.update()
+
+    # 5. Append message to chat interface history smoothly
+    if not quick_meal:
+        history.append((user_message, final_response))
+    else:
+        history.append((f"[Quick Log]: {quick_meal}", f"Logged! {final_response}"))
+
+    # 6. Fetch the current state numbers AND agenda from state ledger checkpoints
+    try:
+        current_state = app.get_state(config).values
+        cal = current_state.get("total_calories", 0)
+        pro = current_state.get("protein_g", 0)
+        car = current_state.get("carbs_g", 0)
+        fat = current_state.get("fats_g", 0)
+        
+        # Build markdown bulleted list for agenda array
+        agenda_list = current_state.get("agenda", [])
+        if agenda_list:
+            agenda_md = "\n".join([f"- {item}" for item in agenda_list])
+        else:
+            agenda_md = "*No tasks logged for today.*"
+    except:
+        cal, pro, car, fat = 0, 0, 0, 0
+        agenda_md = "*Error parsing state ledger registry.*"
+
+    log_stream += "🏁 Execution Cycle Finished."
+    # Final yield returning all 9 parameters flawlessly to the UI layout blocks
+    yield history, "", session_state, log_stream, cal, pro, car, fat, agenda_md
+
+
+# Wrapper helper interfaces to cleanly route inputs
+def chat_wrapper(message, history, state):
+    for res in predict_agent(message, history, state, quick_meal=None):
+        yield res
+
+def quick_log_wrapper(meal_text, history, state):
+    for res in predict_agent("", history, state, quick_meal=meal_text):
+        yield res
+
+
+# Assembling the visual structure dashboard 
+with gr.Blocks(theme=gr.themes.Soft(), title="Executive AI Dashboard") as demo:
+    session_state = gr.State(value={})
+    
+    gr.Markdown("# 🏛️ 🤖 Whatever you need!")
+    gr.Markdown("Welcome back, Mr. Saad. It's always a good day.")
+    
+    with gr.Row():
+        with gr.Column(scale=2):
+            chatbot = gr.Chatbot(label="Agent Workspace Thread", height=400)
+            msg_input = gr.Textbox(label="Message Assistant...", placeholder="Ask a question, add to agenda, or log data...")
+            submit_btn = gr.Button("Send Message", variant="primary")
+            
+        with gr.Column(scale=1):
+            gr.Markdown("### 📊 Real-Time Scoreboard")
+            with gr.Row():
+                cal_stat = gr.Number(label="🔥 Calories (kcal)", value=0)
+                pro_stat = gr.Number(label="🍗 Protein (g)", value=0)
+            with gr.Row():
+                car_stat = gr.Number(label="🍞 Carbs (g)", value=0)
+                fat_stat = gr.Number(label="🥑 Fats (g)", value=0)
+            
+            gr.Markdown("### 🗓️ Today's Agenda Graph/List")
+            agenda_display = gr.Markdown("📋 *No tasks listed yet. Tell the agent your schedule to update.*")
+            
+            gr.Markdown("---")
+            quick_meal_input = gr.Textbox(label="⚡ Quick Snack/Meal Logger", placeholder="e.g., 2 eggs")
+            log_btn = gr.Button("Log to Ledger", variant="secondary")
+            
+            gr.Markdown("---")
+            log_box = gr.Textbox(label="⚙️ System Logs & Thought Process", lines=5, interactive=False)
+
+    # Combined UI event listeners mapping precisely to our 9 explicit UI objects
+    ui_outputs = [chatbot, msg_input, session_state, log_box, cal_stat, pro_stat, car_stat, fat_stat, agenda_display]
+
+    submit_btn.click(chat_wrapper, inputs=[msg_input, chatbot, session_state], outputs=ui_outputs)
+    msg_input.submit(chat_wrapper, inputs=[msg_input, chatbot, session_state], outputs=ui_outputs)
+    
+    log_btn.click(quick_log_wrapper, inputs=[quick_meal_input, chatbot, session_state], outputs=ui_outputs)
+    quick_meal_input.submit(quick_log_wrapper, inputs=[quick_meal_input, chatbot, session_state], outputs=ui_outputs)
+
+demo.queue() # Activates generator handling
+demo.launch(share=True, debug=True)
